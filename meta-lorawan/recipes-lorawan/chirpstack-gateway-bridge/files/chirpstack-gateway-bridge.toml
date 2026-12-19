@@ -1,0 +1,27 @@
+# Minimal Semtech UDP -> MQTT bridge configuration.
+
+[general]
+  log_level = 4
+  log_json = false
+
+[backend]
+  type = "semtech_udp"
+
+  [backend.semtech_udp]
+    udp_bind = "0.0.0.0:1700"
+    skip_crc_check = true
+
+[integration]
+  marshaler = "protobuf"
+
+  [integration.mqtt]
+    event_topic_template = "gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+    command_topic_template = "gateway/{{ .GatewayID }}/command/#"
+
+    [integration.mqtt.auth]
+      type = "generic"
+
+      [integration.mqtt.auth.generic]
+        server = "tcp://127.0.0.1:1883"
+        username = ""
+        password = ""

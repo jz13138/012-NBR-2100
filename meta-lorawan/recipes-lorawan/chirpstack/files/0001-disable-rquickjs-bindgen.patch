@@ -1,0 +1,18 @@
+From: meta-lorawan
+Subject: Disable rquickjs bindgen feature
+Upstream-Status: Inappropriate
+
+The bindgen feature requires libclang and target libc headers at build
+time, which are not reliably available in the Yocto build sysroot.
+Disable it so rquickjs uses pre-generated bindings instead.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -38,7 +38,6 @@
+     rquickjs = { version = "0.14", features = [
+-      "bindgen",
+       "loader",
+       "array-buffer",
+       "chrono",
+     ] }
+     uuid = { version = "1.27", features = ["v4", "serde"] }

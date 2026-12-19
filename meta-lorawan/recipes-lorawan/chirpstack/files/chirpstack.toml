@@ -1,0 +1,37 @@
+# Minimal ChirpStack v4 configuration for a 2 GB / 32 GB CM3+ gateway.
+# All *.toml files in this directory are concatenated by ChirpStack.
+
+[logging]
+  level = "info"
+
+[redis]
+  servers = ["redis://127.0.0.1:6379/"]
+
+[sqlite]
+  path = "sqlite:///var/lib/chirpstack/chirpstack.sqlite"
+  max_open_connections = 1
+
+[network]
+  net_id = "000000"
+  enabled_regions = ["eu868"]
+
+[api]
+  bind = "0.0.0.0:8080"
+  # CHANGE THIS on a real deployment.
+  secret = "lorawan-portal-demo-secret"
+
+[gateway]
+  allow_unknown_gateways = true
+
+[integration]
+  enabled = ["mqtt"]
+
+  # Application integration: JSON uplink/join events on the local
+  # Mosquitto broker. The portal subscribes to
+  # application/+/device/+/event/{up,join} and sends downlinks via the
+  # REST queue API (fallback: .../command/down on this topic template).
+  [integration.mqtt]
+    server = "tcp://127.0.0.1:1883/"
+    json = true
+    event_topic = "application/{{application_id}}/device/{{dev_eui}}/event/{{event}}"
+    command_topic = "application/{{application_id}}/device/{{dev_eui}}/command/{{command}}"

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRaWAN Portal</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:56rem;color:#222;padding:0 1rem}
+h1{margin-bottom:.2rem}.sub{color:#666;margin-top:0}
+h2{margin-top:2rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;margin:1.5rem 0}
+.card{border:1px solid #ddd;border-radius:.5rem;padding:1rem}
+.card b{display:block;font-size:1.6rem}.card span{color:#666;font-size:.85rem}
+.ok{color:#1a7f37}.bad{color:#b42318}code{background:#f5f5f5;padding:.1rem .3rem}
+.btn{display:inline-block;background:#1a56db;color:#fff;text-decoration:none;border-radius:.4rem;
+padding:.5rem 1rem;border:0;cursor:pointer;font-size:1rem}
+.btn.secondary{background:#555}
+label{display:block;margin:.6rem 0 .2rem;font-weight:600}
+input,select{font-size:1rem;padding:.4rem;border:1px solid #bbb;border-radius:.3rem;width:100%;box-sizing:border-box}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}
+#msg{margin-top:1rem}.err{color:#b42318}.okmsg{color:#1a7f37}
+svg{width:100%;height:220px;background:#fafafa;border:1px solid #ddd;border-radius:.5rem}
+</style>
+</head>
+<body>
+<h1>LoRaWAN Portal</h1>
+<p class="sub">Raspberry Pi CM3+ gateway &middot; ChirpStack v4</p>
+<div class="grid">
+  <div class="card"><b id="cs">?</b><span>ChirpStack</span></div>
+  <div class="card"><b id="gw">?</b><span>Gateways</span></div>
+  <div class="card"><b id="dev">?</b><span>Devices (ChirpStack)</span></div>
+</div>
+<p id="hint">Add an API token in <code>/etc/lorawan-portal.conf</code> to show device counts.</p>
+<p>
+  <a class="btn" href="/ca.crt" download="lorawan-portal-ca.crt">Download root CA certificate</a>
+  <a class="btn secondary" id="grafanaTop" href="#" target="_blank" rel="noopener">Open Grafana</a>
+</p>
+<p class="sub">Install the downloaded CA in your browser/OS to remove the self-signed warning.
+Grafana sign-in: user <code>admin</code> (change the default password on first login).</p>
+
+<h2>IoT devices (joined dataset)</h2>
+<p class="sub">Devices appear here automatically after their first network join (or first uplink).
+Read-only values are the latest decoded uplink parameters; set-parameters are sent as a
+JSON downlink via ChirpStack.</p>
+<label for="devsel">Device (DevEUI)</label>
+<select id="devsel"><option value="">— no devices yet —</option></select>
+
+<div id="devpanel" style="display:none">
+  <h3 id="devtitle">Device</h3>
+  <p id="devmeta" class="sub"></p>
+  <div class="grid" id="rogrid"></div>
+
+  <h3>Set parameters (downlink)</h3>
+  <form id="setform"><div id="setfields"></div>
+    <p><button class="btn" type="submit">Submit to device</button></p>
+  </form>
+  <p id="msg"></p>
+
+  <h3>Time series</h3>
+  <label for="param">Parameter</label>
+  <select id="param"></select>
+  <p><svg id="chart" viewBox="0 0 800 220" preserveAspectRatio="none" aria-label="parameter chart"></svg></p>
+  <p class="sub" id="chartinfo">Chart data from InfluxDB (last 24 h). 
+  <a id="grafanaLink" href="#" target="_blank" rel="noopener">Open in Grafana &rarr;</a></p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let current = null;
+
+async function refreshStatus() {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    $('cs').textContent = s.chirpstack.reachable ? 'up' : 'down';
+    $('cs').className = s.chirpstack.reachable ? 'ok' : 'bad';
+    $('gw').textContent = s.gateways ?? '-';
+    $('dev').textContent = s.devices ?? '-';
+    if (s.api_token_configured) $('hint').style.display = 'none';
+  } catch (e) { $('cs').textContent = 'error'; }
+}
+
+async function refreshDevices() {
+  try {
+    const data = await (await fetch('/api/devices')).json();
+    const sel = $('devsel');
+    const prev = sel.value;
+    sel.innerHTML = '';
+    for (const d of data.devices || []) {
+      const o = document.createElement('option');
+      o.value = d.dev_eui;
+      o.textContent = d.dev_eui + (d.joined ? ' (joined)' : '') + ' — last seen ' + (d.last_seen || '-');
+      sel.appendChild(o);
+    }
+    if (!sel.options.length) sel.innerHTML = '<option value="">— no devices yet —</option>';
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+    if (sel.value) loadDevice(sel.value);
+  } catch (e) { /* dataset unavailable yet */ }
+}
+
+function drawChart(points) {
+  const svg = $('chart');
+  svg.innerHTML = '';
+  if (!points.length) {
+    svg.innerHTML = '<text x="10" y="20" fill="#666">no time-series data yet</text>';
+    return;
+  }
+  const W = 800, H = 220, pad = 30;
+  const xs = points.map(p => p.t), ys = points.map(p => p.v);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs);
+  const ymin = Math.min(...ys), ymax = Math.max(...ys);
+  const sx = v => pad + (W - 2 * pad) * (xmax === xmin ? .5 : (v - xmin) / (xmax - xmin));
+  const sy = v => H - pad - (H - 2 * pad) * (ymax === ymin ? .5 : (v - ymin) / (ymax - ymin));
+  const pts = points.map(p => `${sx(p.t).toFixed(1)},${sy(p.v).toFixed(1)}`).join(' ');
+  svg.innerHTML =
+    `<polyline fill="none" stroke="#1a56db" stroke-width="2" points="${pts}"/>
+     <text x="10" y="18" fill="#333">${ymax}</text>
+     <text x="10" y="${H - 8}" fill="#333">${ymin}</text>`;
+}
+
+async function loadDevice(eui) {
+  try {
+    const d = await (await fetch('/api/devices/' + eui)).json();
+    if (d.error) { $('devpanel').style.display = 'none'; return; }
+    current = d;
+    $('devpanel').style.display = 'block';
+    $('devtitle').textContent = 'Device ' + d.dev_eui;
+    $('devmeta').textContent =
+      `first seen ${d.first_seen || '-'} · last join ${d.last_join || 'never'} (${d.join_count} joins)` +
+      ` · last uplink ${d.last_reading_ts || '-'} · RSSI ${d.last_rssi ?? '-'} · SNR ${d.last_snr ?? '-'}`;
+    $('rogrid').innerHTML = '';
+    for (const p of d.read_only || []) {
+      const c = document.createElement('div'); c.className = 'card';
+      c.innerHTML = `<b>${p.value}</b><span>${p.name} (read-only)</span>`;
+      $('rogrid').appendChild(c);
+    }
+    const sf = $('setfields'); sf.innerHTML = '';
+    for (const name of d.settable_params || []) {
+      const lab = document.createElement('label'); lab.textContent = name; lab.htmlFor = 'set_' + name;
+      const inp = document.createElement('input');
+      inp.id = 'set_' + name; inp.name = name; inp.value = (d.latest_params || {})[name] ?? '';
+      sf.append(lab, inp);
+    }
+    const psel = $('param'); psel.innerHTML = '';
+    for (const name of Object.keys(d.latest_params || {})) {
+      const o = document.createElement('option'); o.value = name; o.textContent = name; psel.appendChild(o);
+    }
+    const g = `https://${location.hostname}:3000/d/lorawan-device/device-parameters?var-devEUI=${d.dev_eui}`;
+    $('grafanaLink').href = g;
+    if (psel.value) loadSeries();
+  } catch (e) { $('devpanel').style.display = 'none'; }
+}
+
+async function loadSeries() {
+  if (!current) return;
+  const param = $('param').value;
+  if (!param) return;
+  try {
+    const data = await (await fetch(
+      `/api/devices/${current.dev_eui}/series?param=${encodeURIComponent(param)}&hours=24`)).json();
+    drawChart(data.points || []);
+    $('chartinfo').firstChild.textContent =
+      `${(data.points || []).length} points for ${param} (last 24 h, InfluxDB). `;
+  } catch (e) { drawChart([]); }
+}
+
+$('devsel').addEventListener('change', e => loadDevice(e.target.value));
+$('param').addEventListener('change', loadSeries);
+$('setform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const params = {};
+  for (const inp of $('setfields').querySelectorAll('input')) {
+    const n = Number(inp.value);
+    params[inp.name] = inp.value.trim() === '' ? inp.value : (isNaN(n) ? inp.value : n);
+  }
+  try {
+    const r = await fetch('/api/devices/' + current.dev_eui + '/set', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({params})});
+    const res = await r.json();
+    const m = $('msg');
+    m.textContent = res.message || res.status;
+    m.className = r.ok ? 'okmsg' : 'err';
+  } catch (err) {
+    $('msg').textContent = 'submit failed: ' + err; $('msg').className = 'err';
+  }
+});
+$('grafanaTop').href = `https://${location.hostname}:3000/`;
+refreshStatus(); refreshDevices();
+setInterval(() => { refreshStatus(); refreshDevices(); }, 5000);
+</script>
+</body>
+</html>

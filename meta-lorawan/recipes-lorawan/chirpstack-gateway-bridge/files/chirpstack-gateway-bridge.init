@@ -1,0 +1,41 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          chirpstack-gateway-bridge
+# Required-Start:    $remote_fs $network $syslog mosquitto
+# Required-Stop:     $remote_fs $network $syslog mosquitto
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: ChirpStack MQTT/UDP gateway bridge
+### END INIT INFO
+
+DAEMON=/usr/bin/chirpstack-gateway-bridge
+CONFIG=/etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml
+PIDFILE=/var/run/chirpstack-gateway-bridge.pid
+
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+    start)
+        echo "Starting ChirpStack gateway bridge"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- -c "$CONFIG"
+        ;;
+    stop)
+        echo "Stopping ChirpStack gateway bridge"
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" || true
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "chirpstack-gateway-bridge running" || \
+            echo "chirpstack-gateway-bridge stopped"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

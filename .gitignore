@@ -1,0 +1,15 @@
+# Build artefacts and cloned upstream layers — never commit these.
+# (setup-build.sh clones sources/ and creates build-data/ on demand.)
+
+/build/
+/build-data/
+/sources/
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+
+# Logs and editor/OS noise
+*.log
+*.tmp
+.DS_Store

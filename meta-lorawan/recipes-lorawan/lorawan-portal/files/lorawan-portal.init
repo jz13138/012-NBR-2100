@@ -1,0 +1,76 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          lorawan-portal
+# Required-Start:    $remote_fs $network chirpstack mosquitto influxdb
+# Required-Stop:     $remote_fs $network chirpstack mosquitto influxdb
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: LoRaWAN portal (HTTPS dashboard + device dataset)
+### END INIT INFO
+
+DAEMON=/usr/bin/lorawan-portal
+CONFIG=/etc/lorawan-portal.conf
+PIDFILE=/var/run/lorawan-portal.pid
+SSL_DIR=/etc/lorawan-portal/ssl
+HOSTNAME_SAN=$(hostname)
+
+[ -x "$DAEMON" ] || exit 0
+
+ensure_ssl() {
+    # Generate the root CA and portal server certificate on first boot
+    # (and whenever missing). The root CA is downloadable from the
+    # portal at /ca.crt; the server certificate is shared with Grafana.
+    mkdir -p "$SSL_DIR" /var/lib/lorawan-portal
+    [ -f "$SSL_DIR/ca.crt" ] && [ -f "$SSL_DIR/server.crt" ] && \
+        [ -f "$SSL_DIR/ca.key" ] && [ -f "$SSL_DIR/server.key" ] && return 0
+    echo "Generating self-signed CA and server certificate in $SSL_DIR"
+    if [ ! -f "$SSL_DIR/ca.key" ]; then
+        openssl genrsa -out "$SSL_DIR/ca.key" 2048 || return 1
+    fi
+    if [ ! -f "$SSL_DIR/ca.crt" ]; then
+        openssl req -x509 -new -nodes -key "$SSL_DIR/ca.key" -sha256 -days 3650 \
+            -out "$SSL_DIR/ca.crt" -subj "/CN=LoRaWAN-Portal-CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" || return 1
+    fi
+    if [ ! -f "$SSL_DIR/server.key" ]; then
+        openssl genrsa -out "$SSL_DIR/server.key" 2048 || return 1
+    fi
+    openssl req -new -key "$SSL_DIR/server.key" -out "$SSL_DIR/server.csr" \
+        -subj "/CN=$HOSTNAME_SAN" || return 1
+    printf 'subjectAltName=DNS:localhost,DNS:%s,IP:127.0.0.1\n' "$HOSTNAME_SAN" \
+        > "$SSL_DIR/ext.cnf"
+    openssl x509 -req -in "$SSL_DIR/server.csr" -CA "$SSL_DIR/ca.crt" \
+        -CAkey "$SSL_DIR/ca.key" -CAcreateserial -days 825 -sha256 \
+        -extfile "$SSL_DIR/ext.cnf" -out "$SSL_DIR/server.crt" || return 1
+    chmod 700 "$SSL_DIR"
+    chmod 600 "$SSL_DIR/ca.key" "$SSL_DIR/server.key"
+    chmod 644 "$SSL_DIR/ca.crt" "$SSL_DIR/server.crt"
+    rm -f "$SSL_DIR/server.csr" "$SSL_DIR/ext.cnf" "$SSL_DIR/ca.srl"
+}
+
+case "$1" in
+    start)
+        ensure_ssl || echo "WARNING: TLS certificate generation failed" >&2
+        echo "Starting LoRaWAN portal (HTTPS) on port 8081"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- -c "$CONFIG"
+        ;;
+    stop)
+        echo "Stopping LoRaWAN portal"
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" || true
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "lorawan-portal running" || echo "lorawan-portal stopped"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

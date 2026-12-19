@@ -1,0 +1,59 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          grafana
+# Required-Start:    $remote_fs $network lorawan-portal influxdb
+# Required-Stop:     $remote_fs $network lorawan-portal influxdb
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Grafana time-series dashboard (HTTPS, port 3000)
+### END INIT INFO
+
+DAEMON=/usr/share/grafana/bin/grafana
+CONFIG=/etc/grafana/grafana.ini
+PIDFILE=/var/run/grafana.pid
+SSL_DIR=/etc/lorawan-portal/ssl
+
+[ -x "$DAEMON" ] || exit 0
+
+wait_for_certs() {
+    # The portal init script (order 91) generates the shared server
+    # certificate on first boot; give it a chance to appear.
+    i=0
+    while [ ! -f "$SSL_DIR/server.crt" ] && [ $i -lt 15 ]; do
+        sleep 2
+        i=$((i + 1))
+    done
+}
+
+case "$1" in
+    start)
+        wait_for_certs
+        mkdir -p /var/lib/grafana/plugins /var/log/grafana
+        echo "Starting Grafana (HTTPS) on port 3000"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- \
+            env HOME=/usr/share/grafana \
+            GF_PATHS_DATA=/var/lib/grafana \
+            GF_PATHS_LOGS=/var/log/grafana \
+            GF_PATHS_PLUGINS=/var/lib/grafana/plugins \
+            GF_PATHS_PROVISIONING=/etc/grafana/provisioning \
+            $DAEMON server --homepath=/usr/share/grafana --config="$CONFIG"
+        ;;
+    stop)
+        echo "Stopping Grafana"
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" || true
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "grafana running" || echo "grafana stopped"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

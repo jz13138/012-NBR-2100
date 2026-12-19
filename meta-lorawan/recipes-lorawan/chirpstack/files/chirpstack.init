@@ -1,0 +1,43 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          chirpstack
+# Required-Start:    $remote_fs $network $syslog redis
+# Required-Stop:     $remote_fs $network $syslog redis
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: ChirpStack LoRaWAN network server
+### END INIT INFO
+
+DAEMON=/usr/bin/chirpstack
+CONFDIR=/etc/chirpstack
+PIDFILE=/var/run/chirpstack.pid
+LOGFILE=/var/log/chirpstack/chirpstack.log
+
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+    start)
+        echo "Starting ChirpStack"
+        mkdir -p /var/lib/chirpstack /var/log/chirpstack
+        start-stop-daemon -S -b -p "$PIDFILE" -m \
+            -x "$DAEMON" -- -c "$CONFDIR" >>"$LOGFILE" 2>&1
+        ;;
+    stop)
+        echo "Stopping ChirpStack"
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" || true
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "chirpstack running" || echo "chirpstack stopped"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0
