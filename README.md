@@ -35,6 +35,11 @@ Zero extra daemons also means predictable eMMC wear via retention pruning.
 Uplink batches can still be shipped off-device later if heavy dashboards
 are needed (local-first ring buffer pattern).
 
+![LoRaWAN portal dashboard](docs/images/portal-top.png)
+
+Full page (device parameters, downlink form, time-series chart):
+[docs/images/portal-overview.png](docs/images/portal-overview.png)
+
 ## Repository layout (checked in)
 
 ```
