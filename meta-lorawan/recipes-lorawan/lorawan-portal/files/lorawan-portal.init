@@ -1,8 +1,8 @@
 #!/bin/sh
 ### BEGIN INIT INFO
 # Provides:          lorawan-portal
-# Required-Start:    $remote_fs $network chirpstack mosquitto influxdb
-# Required-Stop:     $remote_fs $network chirpstack mosquitto influxdb
+# Required-Start:    $remote_fs $network chirpstack mosquitto
+# Required-Stop:     $remote_fs $network chirpstack mosquitto
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
 # Short-Description: LoRaWAN portal (HTTPS dashboard + device dataset)
@@ -19,7 +19,7 @@ HOSTNAME_SAN=$(hostname)
 ensure_ssl() {
     # Generate the root CA and portal server certificate on first boot
     # (and whenever missing). The root CA is downloadable from the
-    # portal at /ca.crt; the server certificate is shared with Grafana.
+    # portal at /ca.crt.
     mkdir -p "$SSL_DIR" /var/lib/lorawan-portal
     [ -f "$SSL_DIR/ca.crt" ] && [ -f "$SSL_DIR/server.crt" ] && \
         [ -f "$SSL_DIR/ca.key" ] && [ -f "$SSL_DIR/server.key" ] && return 0

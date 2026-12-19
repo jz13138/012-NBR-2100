@@ -8,7 +8,5 @@ RDEPENDS:${PN} = " \
     lorawan-portal \
     mosquitto \
     redis \
-    influxdb \
-    grafana \
     kernel-modules \
     "

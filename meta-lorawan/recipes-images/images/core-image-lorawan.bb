@@ -11,7 +11,7 @@ IMAGE_INSTALL += "packagegroup-lorawan"
 
 # 32 GB eMMC: keep a modest rootfs so flashing stays quick, but leave plenty
 # of room at runtime for the SQLite database and logs.
-IMAGE_ROOTFS_SIZE = "1048576"
+IMAGE_ROOTFS_SIZE = "262144"
 
 # No package manager in the field image.
 IMAGE_FEATURES:remove = "package-management"

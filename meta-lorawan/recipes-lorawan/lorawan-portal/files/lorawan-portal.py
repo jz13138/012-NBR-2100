@@ -4,10 +4,12 @@
 Serves the dashboard page over HTTPS (self-signed CA generated on first
 boot by the init script; root CA downloadable at /ca.crt), keeps a SQLite
 dataset of joined devices and their readings (fed by ChirpStack MQTT
-uplink/join events), forwards readings to InfluxDB for Grafana/time-series
-display, and submits set-parameters as ChirpStack downlinks.
+uplink/join events, with retention pruning to bound eMMC wear), renders
+parameter time-series charts straight from that dataset, and submits
+set-parameters as ChirpStack downlinks.
 Only the Python standard library plus paho-mqtt (optional, for ingest)
-are used.
+are used. No separate time-series daemon: LoRaWAN write rates (seconds
+to minutes per device) make SQLite the leanest fit for a CM3+.
 """
 
 import argparse
@@ -44,13 +46,13 @@ DEFAULTS = {
     "MQTT_HOST": "127.0.0.1",
     "MQTT_PORT": "1883",
     "MQTT_CLIENT_ID": "lorawan-portal",
-    "INFLUX_URL": "http://127.0.0.1:8086",
-    "INFLUX_DB": "lorawan",
+    "RETENTION_DAYS": "90",
     "DOWNLINK_FPORT": "10",
     "SET_PARAMS": "",
 }
 
 EUI_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
+PARAM_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 def read_config(path):
@@ -123,15 +125,15 @@ def flatten_numeric(obj, prefix="", out=None):
     return out
 
 
-def parse_ts_ns(value):
-    """ISO-8601 timestamp -> epoch nanoseconds; falls back to now."""
+def parse_ts_epoch(value):
+    """ISO-8601 timestamp -> epoch seconds; falls back to now."""
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return int(dt.timestamp() * 1e9)
+        return int(dt.timestamp())
     except (ValueError, TypeError, AttributeError):
-        return int(time.time() * 1e9)
+        return int(time.time())
 
 
 def now_iso():
@@ -139,7 +141,11 @@ def now_iso():
 
 
 class Dataset:
-    """SQLite dataset: one row per joined device, one row per uplink reading."""
+    """SQLite dataset: one row per joined device, one row per uplink reading.
+
+    Readings older than the retention window are pruned (at startup and
+    hourly from the ingest thread) to bound database size and eMMC wear.
+    """
 
     def __init__(self, path):
         self.path = path
@@ -157,16 +163,25 @@ class Dataset:
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS readings (
                        id INTEGER PRIMARY KEY AUTOINCREMENT, dev_eui TEXT,
-                       ts TEXT, params TEXT, rssi REAL, snr REAL,
-                       fport INTEGER, gateway_id TEXT, data_b64 TEXT)""")
+                       ts TEXT, ts_epoch INTEGER, params TEXT, rssi REAL,
+                       snr REAL, fport INTEGER, gateway_id TEXT, data_b64 TEXT)""")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_readings_dev_ts "
-                "ON readings(dev_eui, ts)")
+                "ON readings(dev_eui, ts_epoch)")
 
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=5)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def prune(self, retention_days):
+        try:
+            days = max(1, int(retention_days))
+        except (TypeError, ValueError):
+            return
+        cutoff = int(time.time()) - days * 86400
+        with self.lock, self._connect() as conn:
+            conn.execute("DELETE FROM readings WHERE ts_epoch < ?", (cutoff,))
 
     def record_join(self, dev_eui, application_id, ts):
         with self.lock, self._connect() as conn:
@@ -193,11 +208,11 @@ class Dataset:
                        last_seen=excluded.last_seen""",
                 (dev_eui, application_id, ts, ts))
             conn.execute(
-                """INSERT INTO readings (dev_eui, ts, params, rssi, snr,
-                       fport, gateway_id, data_b64)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (dev_eui, ts, json.dumps(params), rssi, snr, fport,
-                 gateway_id, data_b64))
+                """INSERT INTO readings (dev_eui, ts, ts_epoch, params, rssi,
+                       snr, fport, gateway_id, data_b64)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (dev_eui, ts, parse_ts_epoch(ts), json.dumps(params), rssi,
+                 snr, fport, gateway_id, data_b64))
 
     def list_devices(self):
         with self.lock, self._connect() as conn:
@@ -225,69 +240,27 @@ class Dataset:
                 return item
         return None
 
-
-def influx_field_name(name):
-    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", str(name))
-    return cleaned or "value"
-
-
-class Tsdb:
-    """Minimal InfluxDB 1.x client (write line protocol, InfluxQL query)."""
-
-    def __init__(self, base_url, db):
-        self.base = base_url.rstrip("/")
-        self.db = db
-
-    def ensure_db(self):
-        query = urllib.parse.urlencode({"q": f'CREATE DATABASE "{self.db}"'})
-        request = urllib.request.Request(f"{self.base}/query?{query}", method="POST")
+    def series(self, dev_eui, param, hours):
+        """Time-series points [{t: epoch_ms, v: number}] from the dataset."""
         try:
-            with urllib.request.urlopen(request, timeout=3) as response:
-                response.read()
-        except (urllib.error.URLError, OSError):
-            pass
-
-    def write_reading(self, dev_eui, ts_ns, params, rssi, snr, fport, gateway_id):
-        fields = {}
-        for key, value in params.items():
-            fields[influx_field_name(key)] = value
-        if rssi is not None:
-            fields.setdefault("rssi", float(rssi))
-        if snr is not None:
-            fields.setdefault("snr", float(snr))
-        if fport is not None:
-            fields.setdefault("fport", int(fport))
-        if not fields:
-            return
-        field_str = ",".join(
-            f"{k}={v!r}" if isinstance(v, float) else f"{k}={v}"
-            for k, v in fields.items())
-        tags = f"devEUI={dev_eui}"
-        if gateway_id:
-            tags += f",gatewayID={gateway_id}"
-        line = f"device_reading,{tags} {field_str} {ts_ns}\n"
-        url = f"{self.base}/write?{urllib.parse.urlencode({'db': self.db, 'precision': 'ns'})}"
-        request = urllib.request.Request(
-            url, data=line.encode(), method="POST",
-            headers={"Content-Type": "text/plain"})
-        with urllib.request.urlopen(request, timeout=3) as response:
-            response.read()
-
-    def query_series(self, dev_eui, param, hours):
-        field = influx_field_name(param)
-        if field != param:
-            raise ValueError("invalid parameter name")
-        q = (f'SELECT "{field}" FROM "device_reading" '
-             f"WHERE devEUI = '{dev_eui}' AND time > now() - {int(hours)}h "
-             f"ORDER BY time")
-        url = f"{self.base}/query?{urllib.parse.urlencode({'db': self.db, 'q': q})}"
-        with urllib.request.urlopen(url, timeout=5) as response:
-            data = json.load(response)
+            hours = max(1, int(hours))
+        except (TypeError, ValueError):
+            hours = 24
+        since = int(time.time()) - hours * 3600
         points = []
-        for result in data.get("results", []):
-            for series in result.get("series", []):
-                for ts_ns, value in series.get("values", []):
-                    points.append({"t": int(ts_ns) // 1_000_000, "v": value})
+        with self.lock, self._connect() as conn:
+            rows = conn.execute(
+                """SELECT ts_epoch, params FROM readings
+                   WHERE dev_eui = ? AND ts_epoch >= ?
+                   ORDER BY ts_epoch""", (dev_eui, since)).fetchall()
+        for row in rows:
+            try:
+                params = json.loads(row["params"] or "{}")
+            except ValueError:
+                continue
+            value = params.get(param)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                points.append({"t": int(row["ts_epoch"]) * 1000, "v": value})
         return points
 
 
@@ -328,13 +301,21 @@ def extract_uplink(topic_eui, payload):
     }
 
 
-def mqtt_loop(cfg, dataset, tsdb):
+def mqtt_loop(cfg, dataset):
     try:
         import paho.mqtt.client as mqtt
     except ImportError:
         print("lorawan-portal: paho-mqtt not available, ingest disabled",
               file=sys.stderr)
         return
+
+    last_prune = time.monotonic()
+
+    def maybe_prune():
+        nonlocal last_prune
+        if time.monotonic() - last_prune > 3600:
+            last_prune = time.monotonic()
+            dataset.prune(cfg.get("RETENTION_DAYS", "90"))
 
     def on_message(_client, _userdata, msg):
         parts = msg.topic.split("/")
@@ -356,11 +337,7 @@ def mqtt_loop(cfg, dataset, tsdb):
                     reading["dev_eui"], reading["application_id"], reading["ts"],
                     reading["params"], reading["rssi"], reading["snr"],
                     reading["fport"], reading["gateway_id"], reading["data_b64"])
-                if tsdb is not None:
-                    tsdb.write_reading(
-                        reading["dev_eui"], parse_ts_ns(reading["ts"]),
-                        reading["params"], reading["rssi"], reading["snr"],
-                        reading["fport"], reading["gateway_id"])
+                maybe_prune()
         except Exception as exc:  # keep ingest alive on malformed events
             print(f"lorawan-portal: ingest error: {exc}", file=sys.stderr)
 
@@ -502,17 +479,12 @@ class PortalHandler(BaseHTTPRequestHandler):
                 device["latest_params"] = latest
                 self._send_json(200, device)
             elif len(parts) == 5 and parts[4] == "series":
-                tsdb = self.server.portal_tsdb
                 param = (query.get("param") or [""])[0]
                 hours = (query.get("hours") or ["24"])[0]
-                if tsdb is None or not param:
-                    self._send_json(400, {"error": "param and time-series DB required"})
+                if not PARAM_RE.match(param):
+                    self._send_json(400, {"error": "invalid parameter name"})
                     return
-                try:
-                    points = tsdb.query_series(dev_eui, param, hours)
-                except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
-                    self._send_json(502, {"error": f"time-series query failed: {exc}"})
-                    return
+                points = dataset.series(dev_eui, param, hours)
                 self._send_json(200, {"dev_eui": dev_eui, "param": param, "points": points})
             else:
                 self._send(404, "not found\n", "text/plain; charset=utf-8")
@@ -571,20 +543,18 @@ def main():
     dataset = None
     try:
         dataset = Dataset(cfg["DATASET_DB"])
+        dataset.prune(cfg.get("RETENTION_DAYS", "90"))
     except (OSError, sqlite3.Error) as exc:
         print(f"lorawan-portal: dataset unavailable: {exc}", file=sys.stderr)
-
-    tsdb = Tsdb(cfg["INFLUX_URL"], cfg["INFLUX_DB"])
-    tsdb.ensure_db()
+        dataset = None
 
     if dataset is not None and truthy(cfg.get("MQTT_ENABLED", "true")):
-        threading.Thread(target=mqtt_loop, args=(cfg, dataset, tsdb),
+        threading.Thread(target=mqtt_loop, args=(cfg, dataset),
                          daemon=True).start()
 
     server = ThreadingHTTPServer((cfg["BIND"], int(cfg["PORT"])), PortalHandler)
     server.portal_config = cfg
     server.portal_dataset = dataset
-    server.portal_tsdb = tsdb
 
     if truthy(cfg.get("USE_SSL", "true")):
         ssl_dir = Path(cfg["SSL_DIR"])

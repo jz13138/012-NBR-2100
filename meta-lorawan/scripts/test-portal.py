@@ -4,7 +4,7 @@
 Run: python3 scripts/test-portal.py
 
 Covers: /, /healthz, /api/status, /ca.crt download, joined-device dataset
-(/api/devices), read-only/settable parameters, InfluxDB series proxy,
+(/api/devices), read-only/settable parameters, SQLite series endpoint,
 and set-parameter downlink submission (captured by a fake ChirpStack).
 """
 
@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,19 +24,14 @@ HERE = Path(__file__).resolve().parent
 PORTAL = HERE.parent / "recipes-lorawan/lorawan-portal/files/lorawan-portal.py"
 HTML = HERE.parent / "recipes-lorawan/lorawan-portal/files/index.html"
 
-captured = {"queue": [], "writes": []}
+captured = {"queue": []}
 
 
 class FakeBackend(BaseHTTPRequestHandler):
-    """Fake ChirpStack REST API + fake InfluxDB on one port (by path)."""
+    """Fake ChirpStack REST API (counts + downlink queue capture)."""
 
     def do_GET(self):
-        if self.path.startswith("/query"):
-            body = json.dumps({"results": [{"series": [{"columns": ["time", "temperature"],
-                                                          "values": [[1720000000000000000, 21.5],
-                                                                     [1720000060000000000, 22.0]]}]}]}).encode()
-        else:
-            body = json.dumps({"result": [{"id": "x"}], "totalCount": 2}).encode()
+        body = json.dumps({"result": [{"id": "x"}], "totalCount": 2}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -45,9 +41,7 @@ class FakeBackend(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
-        if self.path.startswith("/write"):
-            captured["writes"].append(body.decode())
-        elif "/queue" in self.path:
+        if "/queue" in self.path:
             captured["queue"].append(json.loads(body))
         self.send_response(200)
         self.send_header("Content-Length", "2")
@@ -90,9 +84,10 @@ def main():
         tmp = Path(tmp)
         db_path = tmp / "dataset.sqlite"
         ds = portal_mod.Dataset(str(db_path))
-        ds.record_join("0102030405060708", "app-1", "2026-12-19T00:00:00+00:00")
+        now = datetime.now(timezone.utc).isoformat()
+        ds.record_join("0102030405060708", "app-1", now)
         ds.record_uplink(
-            "0102030405060708", "app-1", "2026-12-19T00:01:00+00:00",
+            "0102030405060708", "app-1", now,
             {"temperature": 21.5, "humidity": 40, "battery": 87,
              "pressure": 1013, "extra_param": 1},
             -80.0, 7.5, 10, "gw1", "AQID")
@@ -110,7 +105,6 @@ def main():
             f"SSL_DIR={ssl_dir}\n"
             f"DATASET_DB={db_path}\n"
             "MQTT_ENABLED=false\n"
-            f"INFLUX_URL=http://127.0.0.1:{fake_port}\n"
             f"HTML={HTML}\n"
         )
         proc = subprocess.Popen(
@@ -148,7 +142,7 @@ def main():
             series = json.load(urllib.request.urlopen(
                 f"http://127.0.0.1:{portal_port}/api/devices/0102030405060708"
                 "/series?param=temperature&hours=24"))
-            assert len(series["points"]) == 2, series
+            assert len(series["points"]) == 1 and series["points"][0]["v"] == 21.5, series
 
             req = urllib.request.Request(
                 f"http://127.0.0.1:{portal_port}/api/devices/0102030405060708/set",

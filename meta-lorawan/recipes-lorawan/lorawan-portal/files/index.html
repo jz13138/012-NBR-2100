@@ -32,10 +32,8 @@ svg{width:100%;height:220px;background:#fafafa;border:1px solid #ddd;border-radi
 <p id="hint">Add an API token in <code>/etc/lorawan-portal.conf</code> to show device counts.</p>
 <p>
   <a class="btn" href="/ca.crt" download="lorawan-portal-ca.crt">Download root CA certificate</a>
-  <a class="btn secondary" id="grafanaTop" href="#" target="_blank" rel="noopener">Open Grafana</a>
 </p>
-<p class="sub">Install the downloaded CA in your browser/OS to remove the self-signed warning.
-Grafana sign-in: user <code>admin</code> (change the default password on first login).</p>
+<p class="sub">Install the downloaded CA in your browser/OS to remove the self-signed warning.</p>
 
 <h2>IoT devices (joined dataset)</h2>
 <p class="sub">Devices appear here automatically after their first network join (or first uplink).
@@ -59,8 +57,7 @@ JSON downlink via ChirpStack.</p>
   <label for="param">Parameter</label>
   <select id="param"></select>
   <p><svg id="chart" viewBox="0 0 800 220" preserveAspectRatio="none" aria-label="parameter chart"></svg></p>
-  <p class="sub" id="chartinfo">Chart data from InfluxDB (last 24 h). 
-  <a id="grafanaLink" href="#" target="_blank" rel="noopener">Open in Grafana &rarr;</a></p>
+  <p class="sub" id="chartinfo">Chart data from the local SQLite dataset (last 24 h).</p>
 </div>
 
 <script>
@@ -143,8 +140,6 @@ async function loadDevice(eui) {
     for (const name of Object.keys(d.latest_params || {})) {
       const o = document.createElement('option'); o.value = name; o.textContent = name; psel.appendChild(o);
     }
-    const g = `https://${location.hostname}:3000/d/lorawan-device/device-parameters?var-devEUI=${d.dev_eui}`;
-    $('grafanaLink').href = g;
     if (psel.value) loadSeries();
   } catch (e) { $('devpanel').style.display = 'none'; }
 }
@@ -158,7 +153,7 @@ async function loadSeries() {
       `/api/devices/${current.dev_eui}/series?param=${encodeURIComponent(param)}&hours=24`)).json();
     drawChart(data.points || []);
     $('chartinfo').firstChild.textContent =
-      `${(data.points || []).length} points for ${param} (last 24 h, InfluxDB). `;
+      `${(data.points || []).length} points for ${param} (last 24 h, local dataset). `;
   } catch (e) { drawChart([]); }
 }
 
@@ -183,7 +178,6 @@ $('setform').addEventListener('submit', async e => {
     $('msg').textContent = 'submit failed: ' + err; $('msg').className = 'err';
   }
 });
-$('grafanaTop').href = `https://${location.hostname}:3000/`;
 refreshStatus(); refreshDevices();
 setInterval(() => { refreshStatus(); refreshDevices(); }, 5000);
 </script>

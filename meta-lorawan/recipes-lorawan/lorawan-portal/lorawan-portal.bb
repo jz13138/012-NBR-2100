@@ -1,8 +1,9 @@
 SUMMARY = "LoRaWAN portal: HTTPS dashboard, device dataset, telemetry ingest"
 DESCRIPTION = "Python web dashboard (HTTPS, self-signed CA generated on \
 first boot) showing ChirpStack status, joined-device dataset with \
-read-only and settable parameters, and time-series charts backed by \
-InfluxDB/Grafana. Intended for small 2 GB / 32 GB gateways."
+read-only and settable parameters, and time-series charts from the \
+local SQLite dataset (retention-pruned). Intended for small 2 GB / \
+32 GB gateways."
 HOMEPAGE = "https://github.com/local/lorawan-portal"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
