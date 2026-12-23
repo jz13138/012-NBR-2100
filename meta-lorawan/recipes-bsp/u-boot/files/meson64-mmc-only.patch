@@ -1,0 +1,13 @@
+--- a/include/configs/meson64.h
++++ b/include/configs/meson64.h
+@@ -79,9 +79,7 @@
+ 
+ #ifdef CONFIG_CMD_MMC
+ 	#define BOOT_TARGET_MMC(func) \
+-		func(MMC, mmc, 0) \
+-		func(MMC, mmc, 1) \
+-		func(MMC, mmc, 2)
++		func(MMC, mmc, 1)
+ #else
+ 	#define BOOT_TARGET_MMC(func)
+ #endif
