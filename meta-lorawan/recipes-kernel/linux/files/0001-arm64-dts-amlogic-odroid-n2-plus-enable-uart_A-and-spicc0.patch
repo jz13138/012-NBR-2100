@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] arm64: dts: amlogic: odroid-n2-plus: enable uart_A and spicc0
+
+Upstream-Status: Inappropriate [configuration]
+
+The Waveshare SX1302 LoRaWAN Gateway HAT connects to the ODROID-N2+ 40-pin
+header:
+  - SX1302/SX1261 SPI on spicc0 with GPIOX_10 (CS0) and GPIOA_4 (CS1),
+  - GPS/auxiliary UART on uart_A (serial1, /dev/ttyAML1).
+
+Enable spicc0 with the spicc0_x_pins pinmux, two gpio chip-selects and the
+semtech,sx1301 spidev nodes at reg 0 and reg 1, and expose uart_A via the
+serial1 alias with the uart_a_pins pinmux.
+
+Also enable the header I2C bus (i2c2 on GPIOX_17/GPIOX_18, header pins
+3/5): the Waveshare HAT routes I2C_SDA/I2C_SCL there to the concentrator
+module (STTS751 temperature sensor, AD5338R DAC), and libloragw requires
+/dev/i2c-1 to find the temperature sensor. Pin the adapter numbers with
+i2c0/i2c1 aliases (i2c3/RTC = i2c-0, header i2c2 = i2c-1).
+
+---
+ arch/arm64/boot/dts/amlogic/meson-g12b-odroid-n2-plus.dts | 33 +++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-g12b-odroid-n2-plus.dts b/arch/arm64/boot/dts/amlogic/meson-g12b-odroid-n2-plus.dts
+--- a/arch/arm64/boot/dts/amlogic/meson-g12b-odroid-n2-plus.dts
++++ b/arch/arm64/boot/dts/amlogic/meson-g12b-odroid-n2-plus.dts
+@@ -9,10 +9,17 @@
+ /* The Amlogic S922X Rev. C supports the same OPPs as the A311D variant */
+ #include "meson-g12b-a311d.dtsi"
+ #include "meson-g12b-odroid-n2.dtsi"
++#include <dt-bindings/gpio/meson-g12a-gpio.h>
+ 
+ / {
+ 	compatible = "hardkernel,odroid-n2-plus", "amlogic,s922x", "amlogic,g12b";
+ 	model = "Hardkernel ODROID-N2Plus";
++
++	aliases {
++		serial1 = &uart_A;
++		i2c0 = &i2c3;
++		i2c1 = &i2c2;
++	};
+ };
+ 
+ &vddcpu_a {
+@@ -29,3 +34,34 @@
+ 	pwms = <&pwm_AO_cd 1 1500 0>;
+ };
+ 
++&uart_A {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart_a_pins>;
++};
++
++&spicc0 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&spicc0_x_pins>;
++	cs-gpios = <&gpio GPIOX_10 GPIO_ACTIVE_LOW>,
++		   <&gpio GPIOA_4 GPIO_ACTIVE_LOW>;
++
++	spidev@0 {
++		compatible = "semtech,sx1301";
++		reg = <0>;
++		spi-max-frequency = <10000000>;
++	};
++
++	spidev@1 {
++		compatible = "semtech,sx1301";
++		reg = <1>;
++		spi-max-frequency = <10000000>;
++	};
++};
++
++&i2c2 {
++	status = "okay";
++	pinctrl-0 = <&i2c2_sda_x_pins>, <&i2c2_sck_x_pins>;
++	pinctrl-names = "default";
++};
+-- 
+2.43.0

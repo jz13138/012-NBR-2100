@@ -1,3 +1,17 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] configs: meson64: boot only from internal eMMC (mmc 1)
+
+Upstream-Status: Inappropriate [configuration]
+
+Remove SD (mmc 0), USB/SDMMC (mmc 2), USB, NVMe, SCSI and network boot
+targets so the installed bootloader can only boot from the internal eMMC.
+
+---
+ include/configs/meson64.h | 13 +++----------
+ 1 file changed, 3 insertions(+), 10 deletions(-)
+
 --- a/include/configs/meson64.h
 +++ b/include/configs/meson64.h
 @@ -79,9 +79,7 @@
@@ -7,7 +21,23 @@
 -		func(MMC, mmc, 0) \
 -		func(MMC, mmc, 1) \
 -		func(MMC, mmc, 2)
-+		func(MMC, mmc, 1)
++		func(MMC, mmc, 1) /* internal eMMC only */
  #else
  	#define BOOT_TARGET_MMC(func)
  #endif
+@@ -117,14 +115,7 @@
+ 
+ #ifndef BOOT_TARGET_DEVICES
+ #define BOOT_TARGET_DEVICES(func) \
+-	func(ROMUSB, romusb, na)  \
+-	func(USB_DFU, usbdfu, na)  \
+-	BOOT_TARGET_MMC(func) \
+-	BOOT_TARGET_DEVICES_USB(func) \
+-	BOOT_TARGET_NVME(func) \
+-	BOOT_TARGET_SCSI(func) \
+-	BOOT_TARGET_PXE(func) \
+-	BOOT_TARGET_DHCP(func)
++	BOOT_TARGET_MMC(func) /* internal eMMC only */
+ #endif
+ 
+ #define BOOTM_SIZE		__stringify(0x1700000)

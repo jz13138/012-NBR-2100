@@ -1,0 +1,108 @@
+#!/bin/sh
+# ODROID-N2+ eMMC installation helper.
+#
+# Boots from the micro SD installer image, writes core-image-lorawan to the
+# internal eMMC (/dev/mmcblk1), grows the root partition and ext4 filesystem
+# to the full eMMC capacity, and invalidates the SD FIP so the BootROM only
+# boots from internal eMMC afterwards.
+set -eu
+
+SD=/dev/mmcblk0
+EMMC=/dev/mmcblk1
+TARGET_WIC=/opt/install/core-image-lorawan-odroid-n2plus.rootfs.wic.bz2
+LOGFILE=/var/volatile/log/odroid-install.log
+
+NO_REBOOT=0
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --no-reboot) NO_REBOOT=1 ;;
+        --dry-run)   DRY_RUN=1 ;;
+        -h|--help)   echo "Usage: odroid-install [--dry-run] [--no-reboot]"; exit 0 ;;
+        *) echo "Unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
+
+mkdir -p "$(dirname "$LOGFILE")"
+log()  { echo "$*" | tee -a "$LOGFILE"; }
+fail() { log "ERROR: $*"; exit 1; }
+
+# Safety: never run this on a system booted from eMMC.
+ROOT_SRC=$(findmnt -n -o SOURCE / | sed 's/\[.*//')
+case "$ROOT_SRC" in
+    /dev/mmcblk0p2|/dev/mmcblk0) ;;
+    *) fail "must be booted from micro SD ($SD), root is $ROOT_SRC" ;;
+esac
+[ -b "$EMMC" ] || fail "internal eMMC $EMMC not found"
+[ -f "$TARGET_WIC" ] || fail "target image $TARGET_WIC missing"
+
+EMMC_BYTES=$(blockdev --getsize64 "$EMMC")
+WIC_BYTES=$(bzcat "$TARGET_WIC" | wc -c)
+[ -n "$WIC_BYTES" ] || fail "cannot determine target image size"
+[ "$WIC_BYTES" -le "$EMMC_BYTES" ] || \
+    fail "eMMC ($EMMC_BYTES bytes) is smaller than target image ($WIC_BYTES bytes)"
+
+log "Installer root:   $ROOT_SRC"
+log "Micro SD:         $SD"
+log "Internal eMMC:    $EMMC ($EMMC_BYTES bytes)"
+log "Target image:     $TARGET_WIC ($WIC_BYTES bytes uncompressed)"
+log "Target U-Boot:    boot_targets=mmc1 (internal eMMC only)"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    log "Dry run complete; no changes made."
+    exit 0
+fi
+
+# Re-reading the partition table can transiently fail with EBUSY right
+# after a write/resize (kernel/udev still processing). Retry a few times;
+# the kernel also re-reads on its own, so a failure here is not fatal as
+# long as the partition devices appear with the expected size.
+rereadpt() {
+    for i in 1 2 3 4 5; do
+        blockdev --rereadpt "$EMMC" 2>/dev/null && return 0
+        sleep 1
+    done
+    log "WARNING: blockdev --rereadpt failed; continuing with kernel view"
+    return 0
+}
+
+log "Writing target image to $EMMC ..."
+# NOTE: BusyBox dd has no conv=fsync; the sync below provides durability.
+bzcat "$TARGET_WIC" | dd of="$EMMC" bs=4M
+sync
+rereadpt
+sleep 1
+
+[ -b "${EMMC}p1" ] && [ -b "${EMMC}p2" ] || \
+    fail "eMMC partitions not found after writing image"
+
+log "Growing eMMC root partition (p2) to full capacity ..."
+parted -s "$EMMC" resizepart 2 100%
+rereadpt
+sleep 1
+
+log "Resizing ext4 root filesystem ..."
+e2fsck -f -y "${EMMC}p2"
+resize2fs "${EMMC}p2"
+
+# Verify the whole eMMC is now reachable through the mounted rootfs.
+mkdir -p /mnt/emmc-verify
+mount -o ro "${EMMC}p2" /mnt/emmc-verify
+log "eMMC root filesystem after installation:"
+df -h /mnt/emmc-verify | tee -a "$LOGFILE"
+umount /mnt/emmc-verify
+
+# The FIP written at the start of eMMC embeds our target U-Boot whose
+# boot_targets is mmc1 only. Invalidate the SD FIP (sector 1) as well so
+# the BootROM cannot fall back to the SD card on any later boot.
+log "Invalidating micro SD bootloader (enforcing eMMC-only boot) ..."
+umount /boot 2>/dev/null || true
+dd if=/dev/zero of="$SD" bs=512 count=8
+sync
+
+log "SUCCESS: core-image-lorawan installed on $EMMC"
+if [ "$NO_REBOOT" -eq 0 ]; then
+    log "Rebooting into internal eMMC in 2 seconds ..."
+    sleep 2
+    /sbin/reboot -f
+fi

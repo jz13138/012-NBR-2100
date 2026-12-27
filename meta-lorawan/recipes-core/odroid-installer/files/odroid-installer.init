@@ -1,0 +1,21 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          odroid-installer
+# Required-Start:    $remote_fs $local_fs
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:
+# Short-Description: Install core-image-lorawan from SD to internal eMMC
+### END INIT INFO
+
+# Run once at installer boot. Press Enter on the debug UART console within
+# 10 seconds to abort automatic installation and inspect the system manually.
+echo ""
+echo "=== ODROID-N2+ SD-card installer ==="
+echo "Press Enter on the debug UART within 10 seconds to abort and get a shell."
+if read -t 10 answer < /dev/console 2>/dev/null; then
+    echo "Installation aborted by operator; starting shell."
+    exec /bin/sh
+fi
+echo "Starting automatic installation to internal eMMC ..."
+exec /usr/bin/odroid-install

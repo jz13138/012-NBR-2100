@@ -9,17 +9,20 @@ parameter time-series charts straight from that dataset, and submits
 set-parameters as ChirpStack downlinks.
 Only the Python standard library plus paho-mqtt (optional, for ingest)
 are used. No separate time-series daemon: LoRaWAN write rates (seconds
-to minutes per device) make SQLite the leanest fit for a CM3+.
+to minutes per device) make SQLite the leanest fit for a small gateway.
 """
 
 import argparse
 import base64
+import fcntl
 import json
 import os
 import re
 import socket
 import sqlite3
 import ssl
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -34,7 +37,8 @@ DEFAULT_CONFIG = "/etc/lorawan-portal.conf"
 DEFAULT_HTML = "/usr/share/lorawan-portal/index.html"
 
 DEFAULTS = {
-    "PORT": "8081",
+    "PORT": "443",
+    "HTTP_PORT": "80",
     "BIND": "0.0.0.0",
     "CHIRPSTACK_URL": "http://127.0.0.1:8080",
     "API_TOKEN": "",
@@ -49,6 +53,7 @@ DEFAULTS = {
     "RETENTION_DAYS": "90",
     "DOWNLINK_FPORT": "10",
     "SET_PARAMS": "",
+    "SHUTDOWN_ENABLED": "true",
 }
 
 EUI_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
@@ -80,6 +85,83 @@ def tcp_open(host, port, timeout=0.5):
             return True
     except OSError:
         return False
+
+
+def device_model():
+    """Board model from the device tree (e.g. 'Hardkernel ODROID-N2Plus')."""
+    for path in ("/proc/device-tree/model",
+                 "/sys/firmware/devicetree/base/model"):
+        try:
+            with open(path, "rb") as f:
+                return f.read().split(b"\x00")[0].decode(errors="replace").strip()
+        except OSError:
+            continue
+    return ""
+
+
+SIOCGIFADDR = 0x8915
+
+
+def ipv4_addresses(ifname):
+    """IPv4 addresses of an interface via SIOCGIFADDR (stdlib only)."""
+    addrs = []
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            req = struct.pack("256s", ifname.encode()[:15])
+            res = fcntl.ioctl(sock.fileno(), SIOCGIFADDR, req)
+            addrs.append(socket.inet_ntoa(res[20:24]))
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    return addrs
+
+
+def ipv6_addresses(ifname):
+    """IPv6 addresses of an interface from /proc/net/if_inet6."""
+    addrs = []
+    try:
+        with open("/proc/net/if_inet6") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 6 and parts[5] == ifname:
+                    addrs.append(socket.inet_ntop(socket.AF_INET6,
+                                                  bytes.fromhex(parts[0])))
+    except OSError:
+        pass
+    return addrs
+
+
+def network_info():
+    """Report the wired interface(s) with their IPv4/IPv6 addresses."""
+    interfaces = []
+    try:
+        names = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        names = []
+    for name in names:
+        if name == "lo":
+            continue
+        try:
+            with open(f"/sys/class/net/{name}/operstate") as f:
+                operstate = f.read().strip()
+        except OSError:
+            operstate = "unknown"
+        try:
+            with open(f"/sys/class/net/{name}/address") as f:
+                mac = f.read().strip()
+        except OSError:
+            mac = ""
+        interfaces.append({
+            "name": name,
+            "mac": mac,
+            "up": operstate == "up",
+            "operstate": operstate,
+            "ipv4": ipv4_addresses(name),
+            "ipv6": ipv6_addresses(name),
+        })
+    return interfaces
 
 
 def chirpstack_count(base_url, token, resource):
@@ -394,6 +476,28 @@ def enqueue_downlink(cfg, dev_eui, application_id, params, fport):
     return True, "queued via MQTT command topic"
 
 
+class RedirectHandler(BaseHTTPRequestHandler):
+    """Plain-HTTP listener: redirect every request to HTTPS (port 443)."""
+
+    server_version = "lorawan-portal-redirect"
+
+    def _redirect(self):
+        host = (self.headers.get("Host") or "").split(":")[0] or "127.0.0.1"
+        self.send_response(301)
+        self.send_header("Location", f"https://{host}{self.path}")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = _redirect
+    do_HEAD = _redirect
+    do_POST = _redirect
+    do_PUT = _redirect
+    do_DELETE = _redirect
+
+    def log_message(self, fmt, *args):
+        pass
+
+
 class PortalHandler(BaseHTTPRequestHandler):
     server_version = "LoRaWANPortal/1.1"
 
@@ -443,6 +547,8 @@ class PortalHandler(BaseHTTPRequestHandler):
             gateways, gw_err = chirpstack_count(base, cfg["API_TOKEN"], "gateways")
             devices, dev_err = chirpstack_count(base, cfg["API_TOKEN"], "devices")
             self._send_json(200, {
+                "model": device_model(),
+                "network": network_info(),
                 "chirpstack": {"reachable": tcp_open(host, port), "url": base},
                 "gateways": gateways,
                 "devices": devices,
@@ -496,6 +602,35 @@ class PortalHandler(BaseHTTPRequestHandler):
         parts = parsed.path.split("/")
         cfg = self.server.portal_config
         dataset = self.server.portal_dataset
+
+        if parsed.path == "/api/shutdown":
+            if not truthy(cfg.get("SHUTDOWN_ENABLED", "true")):
+                self._send_json(403, {"error": "shutdown disabled"})
+                return
+            # Require a custom header so a cross-site form post cannot
+            # trigger a shutdown (CSRF mitigation).
+            if (self.headers.get("X-Requested-With") or "") != "lorawan-portal":
+                self._send_json(403, {"error": "missing request header"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                self._send_json(400, {"error": "invalid JSON body"})
+                return
+            if (body.get("confirm") or "") != "shutdown":
+                self._send_json(400, {"error": "confirmation required"})
+                return
+            self._send_json(200, {"message": "shutdown initiated"})
+            # Detach so the response is flushed before the system halts.
+            subprocess.Popen(
+                ["/bin/sh", "-c", "sleep 1; /sbin/shutdown -h now"],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+
         if not (len(parts) == 5 and parts[1] == "api" and parts[2] == "devices"
                 and parts[4] == "set"):
             self._send(404, "not found\n", "text/plain; charset=utf-8")
@@ -551,6 +686,21 @@ def main():
     if dataset is not None and truthy(cfg.get("MQTT_ENABLED", "true")):
         threading.Thread(target=mqtt_loop, args=(cfg, dataset),
                          daemon=True).start()
+
+    # Plain HTTP on the default port 80, redirecting everything to HTTPS.
+    http_port = int(cfg.get("HTTP_PORT", "0") or 0)
+    if http_port:
+        try:
+            redirect = ThreadingHTTPServer((cfg["BIND"], http_port),
+                                           RedirectHandler)
+        except OSError as exc:
+            print(f"lorawan-portal: HTTP redirect on :{http_port} disabled: {exc}",
+                  file=sys.stderr)
+        else:
+            threading.Thread(target=redirect.serve_forever,
+                             daemon=True).start()
+            print(f"lorawan-portal: redirecting HTTP :{http_port} "
+                  f"to HTTPS :{cfg['PORT']}", file=sys.stderr)
 
     server = ThreadingHTTPServer((cfg["BIND"], int(cfg["PORT"])), PortalHandler)
     server.portal_config = cfg

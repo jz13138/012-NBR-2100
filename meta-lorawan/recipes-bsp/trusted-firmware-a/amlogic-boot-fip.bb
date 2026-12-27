@@ -11,8 +11,10 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 COMPATIBLE_MACHINE = ""
 COMPATIBLE_MACHINE:odroid-n2plus = "odroid-n2plus"
+COMPATIBLE_MACHINE:odroid-n2plus-installer = "odroid-n2plus-installer"
 
 MODEL:odroid-n2plus = "odroid-n2-plus"
+MODEL:odroid-n2plus-installer = "odroid-n2-plus"
 
 LIC_FILES_CHKSUM = "file://LICENSE;md5=2dbd68496cc5ed3e68e855100cb86363"
 

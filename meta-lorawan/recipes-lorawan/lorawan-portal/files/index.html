@@ -14,6 +14,8 @@ h2{margin-top:2rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minm
 .btn{display:inline-block;background:#1a56db;color:#fff;text-decoration:none;border-radius:.4rem;
 padding:.5rem 1rem;border:0;cursor:pointer;font-size:1rem}
 .btn.secondary{background:#555}
+.btn.danger{background:#b42318}
+.btn:disabled{opacity:.5;cursor:default}
 label{display:block;margin:.6rem 0 .2rem;font-weight:600}
 input,select{font-size:1rem;padding:.4rem;border:1px solid #bbb;border-radius:.3rem;width:100%;box-sizing:border-box}
 table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}
@@ -23,15 +25,17 @@ svg{width:100%;height:220px;background:#fafafa;border:1px solid #ddd;border-radi
 </head>
 <body>
 <h1>LoRaWAN Portal</h1>
-<p class="sub">Raspberry Pi CM3+ gateway &middot; ChirpStack v4</p>
+<p class="sub" id="platform">012-NBR-2100 &middot; Service Tool</p>
 <div class="grid">
   <div class="card"><b id="cs">?</b><span>ChirpStack</span></div>
   <div class="card"><b id="gw">?</b><span>Gateways</span></div>
   <div class="card"><b id="dev">?</b><span>Devices (ChirpStack)</span></div>
+  <div class="card" style="grid-column:1/-1"><b id="netip" style="font-size:1rem">…</b><span>IP addresses (DHCPv4 / DHCPv6)</span></div>
 </div>
 <p id="hint">Add an API token in <code>/etc/lorawan-portal.conf</code> to show device counts.</p>
 <p>
   <a class="btn" href="/ca.crt" download="lorawan-portal-ca.crt">Download root CA certificate</a>
+  <button class="btn danger" id="shutdown">Shut down gateway</button>
 </p>
 <p class="sub">Install the downloaded CA in your browser/OS to remove the self-signed warning.</p>
 
@@ -67,6 +71,15 @@ let current = null;
 async function refreshStatus() {
   try {
     const s = await (await fetch('/api/status')).json();
+    const nets = (s.network || []).filter(n => n.name !== 'lo');
+    if (!nets.length) {
+      $('netip').textContent = 'no network interface';
+    } else {
+      $('netip').textContent = nets.map(n => {
+        const addrs = (n.ipv4 || []).concat(n.ipv6 || []);
+        return n.name + ': ' + (addrs.length ? addrs.join(', ') : 'no address');
+      }).join('  \u00B7  ');
+    }
     $('cs').textContent = s.chirpstack.reachable ? 'up' : 'down';
     $('cs').className = s.chirpstack.reachable ? 'ok' : 'bad';
     $('gw').textContent = s.gateways ?? '-';
@@ -178,6 +191,24 @@ $('setform').addEventListener('submit', async e => {
     $('msg').textContent = 'submit failed: ' + err; $('msg').className = 'err';
   }
 });
+$('shutdown').addEventListener('click', async () => {
+  if (!confirm('Shut down the gateway now? The portal, ChirpStack and the packet forwarder will stop.')) return;
+  const btn = $('shutdown');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/shutdown', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'lorawan-portal'},
+      body: JSON.stringify({confirm: 'shutdown'})
+    });
+    const res = await r.json();
+    alert(res.message || res.error || 'shutdown requested');
+  } catch (e) {
+    btn.disabled = false;
+    alert('shutdown request failed');
+  }
+});
+
 refreshStatus(); refreshDevices();
 setInterval(() => { refreshStatus(); refreshDevices(); }, 5000);
 </script>

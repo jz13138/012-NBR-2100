@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] board: odroid-n2: load DTB from boot partition root
+
+Upstream-Status: Inappropriate [configuration]
+
+The WIC boot partition stores the device tree at its root (see
+IMAGE_BOOT_FILES), so fdtfile must not carry the "amlogic/" source-tree
+prefix.
+
+---
+ board/amlogic/odroid-n2/odroid-n2.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/board/amlogic/odroid-n2/odroid-n2.c b/board/amlogic/odroid-n2/odroid-n2.c
+index ae953d0e4ba..e98580631ec 100644
+--- a/board/amlogic/odroid-n2/odroid-n2.c
++++ b/board/amlogic/odroid-n2/odroid-n2.c
+@@ -62,7 +62,7 @@ static void odroid_set_fdtfile(char *soc, char *variant)
+ {
+ 	char s[128];
+ 
+-	snprintf(s, sizeof(s), "amlogic/meson-%s-odroid-%s.dtb", soc, variant);
++	snprintf(s, sizeof(s), "meson-%s-odroid-%s.dtb", soc, variant);
+ 	env_set("fdtfile", s);
+ }
+ 

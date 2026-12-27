@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] lora_pkt_fwd: call /usr/bin/reset_lgw.sh
+
+Upstream-Status: Inappropriate [embedded specific]
+
+The packet forwarder is launched from an init script with a working directory
+that does not contain reset_lgw.sh. Call the installed wrapper by absolute
+path instead of ./reset_lgw.sh.
+
+---
+ packet_forwarder/src/lora_pkt_fwd.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/packet_forwarder/src/lora_pkt_fwd.c b/packet_forwarder/src/lora_pkt_fwd.c
+--- a/packet_forwarder/src/lora_pkt_fwd.c
++++ b/packet_forwarder/src/lora_pkt_fwd.c
+@@ -1641,7 +1641,7 @@
+ 
+     if (com_type == LGW_COM_SPI) {
+         /* Board reset */
+-        if (system("./reset_lgw.sh start") != 0) {
++        if (system("/usr/bin/reset_lgw.sh start") != 0) {
+             printf("ERROR: failed to reset SX1302, check your reset_lgw.sh script\n");
+             exit(EXIT_FAILURE);
+         }
+@@ -1939,7 +1939,7 @@
+ 
+     if (com_type == LGW_COM_SPI) {
+         /* Board reset */
+-        if (system("./reset_lgw.sh stop") != 0) {
++        if (system("/usr/bin/reset_lgw.sh stop") != 0) {
+             printf("ERROR: failed to reset SX1302, check your reset_lgw.sh script\n");
+             exit(EXIT_FAILURE);
+         }
+-- 
+2.43.0

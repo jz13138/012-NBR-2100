@@ -43,14 +43,24 @@ INITSCRIPT_PARAMS = "defaults 90 10"
 
 require ${BPN}-crates.inc
 
-# rquickjs-sys ships pre-generated bindings for armv7-unknown-linux-gnueabihf
-# but the Yocto target is armv7-poky-linux-gnueabihf. Symlink the compatible
-# bindings so the include!() macro finds them (bindgen is disabled).
+# rquickjs-sys ships pre-generated bindings for the upstream Rust triples
+# (aarch64-unknown-linux-gnu, armv7-unknown-linux-gnueabihf) but the Yocto
+# targets are aarch64-poky-linux-gnu / armv7-poky-linux-gnueabihf. Symlink
+# the compatible bindings so the include!() macro finds them (bindgen is
+# disabled).
 do_configure:append() {
     local bindings="${UNPACKDIR}/cargo_home/bitbake/rquickjs-sys-0.14.0/src/bindings"
-    if [ -d "${bindings}" ] && [ ! -f "${bindings}/armv7-poky-linux-gnueabihf.rs" ]; then
-        ln -sf armv7-unknown-linux-gnueabihf.rs "${bindings}/armv7-poky-linux-gnueabihf.rs"
-    fi
+    local pair want have
+    for pair in \
+        "aarch64-poky-linux-gnu:aarch64-unknown-linux-gnu" \
+        "armv7-poky-linux-gnueabihf:armv7-unknown-linux-gnueabihf"; do
+        want="${pair%%:*}"
+        have="${pair##*:}"
+        if [ -d "${bindings}" ] && [ -f "${bindings}/${have}.rs" ] && \
+           [ ! -f "${bindings}/${want}.rs" ]; then
+            ln -sf "${have}.rs" "${bindings}/${want}.rs"
+        fi
+    done
 
     # rust-embed requires ../ui/build to exist. Create a minimal placeholder
     # so the server compiles without the full npm UI build. The portal is our
@@ -58,7 +68,7 @@ do_configure:append() {
     local uibuild="${S}/ui/build"
     if [ ! -d "${uibuild}" ]; then
         mkdir -p "${uibuild}"
-        printf '<!doctype html><html><body><h1>ChirpStack</h1><p>Minimal image: web UI not included. Use the LoRaWAN portal on port 8081 or the REST API on port 8080.</p></body></html>' > "${uibuild}/index.html"
+        printf '<!doctype html><html><body><h1>ChirpStack</h1><p>Minimal image: web UI not included. Use the LoRaWAN portal on port 443 or the REST API on port 8080.</p></body></html>' > "${uibuild}/index.html"
     fi
 }
 

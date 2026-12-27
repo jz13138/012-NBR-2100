@@ -1,0 +1,7 @@
+# short-description: Create SD card installer image for the ODROID-N2+
+# long-description: Boots from the micro SD card (mmc 0) and installs
+# core-image-lorawan onto the internal eMMC (mmc 1).
+
+part /boot --source bootimg-partition --fstype=vfat --label boot --active --align 4096 --size 64 --sourceparams="loader=u-boot" --use-uuid
+part / --source rootfs --fstype=ext4 --use-uuid --label installer --align 4096
+bootloader --ptable msdos --append="console=ttyAML0,115200"

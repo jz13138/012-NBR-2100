@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Provision an OTAA device in the local ChirpStack SQLite database.
+
+ChirpStack v4 in this image exposes gRPC only (no REST JSON API) and the
+embedded web UI is a placeholder, so devices cannot be created through the
+normal UI/API.  This helper inserts the application, device-profile and
+device rows directly into ChirpStack's SQLite database.  Run it while
+ChirpStack is stopped, or restart ChirpStack afterwards:
+
+    /etc/init.d/chirpstack stop
+    lorawan-add-device --dev-eui ... --join-eui ... --app-key ...
+    /etc/init.d/chirpstack start
+
+If an application / device-profile already exists it is reused; otherwise a
+default application ("LoRaWAN Gateway") and an OTAA EU868 profile are
+created.
+"""
+
+import argparse
+import re
+import sqlite3
+import sys
+import uuid
+from datetime import datetime, timezone
+
+DB = "/var/lib/chirpstack/chirpstack.sqlite"
+DEFAULT_TENANT = "52f14cd4-c6f1-4fbd-8f87-4025e1d49242"
+EUI_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
+KEY_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def eui_bytes(value):
+    return bytes.fromhex(value)
+
+
+def get_tenant(conn):
+    row = conn.execute(
+        "select id from tenant order by created_at limit 1").fetchone()
+    return row[0] if row else DEFAULT_TENANT
+
+
+def ensure_application(conn, tenant, name):
+    row = conn.execute(
+        "select id from application where name=? order by created_at limit 1",
+        (name,)).fetchone()
+    if row:
+        return row[0]
+    app_id = str(uuid.uuid4())
+    conn.execute(
+        "insert into application "
+        "(id,tenant_id,created_at,updated_at,name,description,tags) "
+        "values (?,?,?,?,?,?,?)",
+        (app_id, tenant, now(), now(), name, "", "{}"))
+    return app_id
+
+
+def ensure_profile(conn, tenant, name):
+    row = conn.execute(
+        "select id from device_profile where name=? "
+        "order by created_at limit 1", (name,)).fetchone()
+    if row:
+        return row[0]
+    profile_id = str(uuid.uuid4())
+    conn.execute(
+        "insert into device_profile "
+        "(id,tenant_id,created_at,updated_at,name,region,mac_version,"
+        "reg_params_revision,adr_algorithm_id,payload_codec_runtime,"
+        "uplink_interval,device_status_req_interval,supports_otaa,"
+        "supports_class_b,supports_class_c,tags,payload_codec_script,"
+        "flush_queue_on_activate,description,measurements,"
+        "auto_detect_measurements,allow_roaming,rx1_delay,app_layer_params) "
+        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (profile_id, tenant, now(), now(), name, "EU868", "LORAWAN_1_0_4",
+         "RP002_1_0_4", "default", "none", 3600, 1, 1, 0, 0, "{}", "", 0,
+         "", "{}", 1, 1, 0, "{}"))
+    return profile_id
+
+
+def list_objects(conn):
+    print("applications:")
+    for app_id, name in conn.execute(
+            "select id,name from application order by name"):
+        print(f"  {app_id}  {name}")
+    print("device profiles:")
+    for profile_id, name, otaa in conn.execute(
+            "select id,name,supports_otaa from device_profile order by name"):
+        print(f"  {profile_id}  {name}  (OTAA={'yes' if otaa else 'no'})")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Provision an OTAA device in the local ChirpStack DB")
+    parser.add_argument("--list", action="store_true",
+                        help="list applications and device profiles")
+    parser.add_argument("--db", default=DB, help=f"ChirpStack DB (default {DB})")
+    parser.add_argument("--app", help="application UUID (default: first/auto)")
+    parser.add_argument("--app-name", default="LoRaWAN Gateway",
+                        help="application name to create if missing")
+    parser.add_argument("--profile", help="device-profile UUID "
+                                           "(default: first/auto)")
+    parser.add_argument("--profile-name", default="OTAA EU868",
+                        help="device-profile name to create if missing")
+    parser.add_argument("--dev-eui", help="device EUI (16 hex chars)")
+    parser.add_argument("--join-eui", default="0000000000000000",
+                        help="JoinEUI/AppEUI (16 hex chars)")
+    parser.add_argument("--app-key", help="AppKey (32 hex chars)")
+    parser.add_argument("--name", default="", help="device name")
+    args = parser.parse_args()
+
+    try:
+        conn = sqlite3.connect(args.db, timeout=10)
+    except sqlite3.Error as exc:
+        sys.exit(f"cannot open {args.db}: {exc}")
+
+    try:
+        if args.list:
+            list_objects(conn)
+            return
+
+        for flag, value in (("--dev-eui", args.dev_eui),
+                            ("--app-key", args.app_key)):
+            if not value:
+                sys.exit(f"missing {flag}")
+        if not EUI_RE.match(args.dev_eui):
+            sys.exit("invalid DevEUI (expected 16 hex characters)")
+        if not EUI_RE.match(args.join_eui):
+            sys.exit("invalid JoinEUI (expected 16 hex characters)")
+        if not KEY_RE.match(args.app_key):
+            sys.exit("invalid AppKey (expected 32 hex characters)")
+
+        dev_eui = args.dev_eui.lower()
+        join_eui = args.join_eui.lower()
+        app_key = args.app_key.lower()
+        tenant = get_tenant(conn)
+
+        if args.app:
+            app_id = args.app
+        else:
+            app_id = ensure_application(conn, tenant, args.app_name)
+        if args.profile:
+            profile_id = args.profile
+        else:
+            profile_id = ensure_profile(conn, tenant, args.profile_name)
+
+        if conn.execute("select 1 from device where dev_eui=?",
+                        (eui_bytes(dev_eui),)).fetchone():
+            sys.exit(f"device {dev_eui} already exists")
+
+        conn.execute(
+            "insert into device "
+            "(dev_eui,application_id,device_profile_id,created_at,updated_at,"
+            "name,description,external_power_source,enabled_class,"
+            "skip_fcnt_check,is_disabled,tags,variables,join_eui) "
+            "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (eui_bytes(dev_eui), app_id, profile_id, now(), now(),
+             args.name or dev_eui, "", 0, "A", 0, 0, "{}", "{}",
+             eui_bytes(join_eui)))
+        # For LoRaWAN 1.0.x the network key is the AppKey.
+        conn.execute(
+            "insert into device_keys "
+            "(dev_eui,created_at,updated_at,nwk_key,app_key,dev_nonces,"
+            "join_nonce) values (?,?,?,?,?,?,?)",
+            (eui_bytes(dev_eui), now(), now(), eui_bytes(app_key),
+             eui_bytes(app_key), "{}", 0))
+        conn.commit()
+        print(f"provisioned {dev_eui} (OTAA) in application {app_id}, "
+              f"profile {profile_id}")
+        print("restart ChirpStack to load it: /etc/init.d/chirpstack restart")
+    except sqlite3.Error as exc:
+        conn.rollback()
+        sys.exit(f"database error: {exc}")
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

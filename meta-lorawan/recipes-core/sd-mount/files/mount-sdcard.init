@@ -1,0 +1,70 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          sd-mount
+# Required-Start:    $remote_fs
+# Required-Stop:     $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Mount the micro SD card at /mnt/sdcard
+### END INIT INFO
+
+# On ODROID-N2+ the micro SD slot is mmc0 (/dev/mmcblk0), while the on-board
+# eMMC is mmc1 (/dev/mmcblk1) and holds the root filesystem.
+MOUNTPOINT=/mnt/sdcard
+LOGDIR="$MOUNTPOINT/logs"
+
+is_mounted() {
+    grep -q " $MOUNTPOINT " /proc/mounts
+}
+
+find_sd() {
+    for dev in /dev/mmcblk0p1 /dev/mmcblk0; do
+        [ -b "$dev" ] || continue
+        # Never mount a device that is already in use (e.g. the rootfs).
+        grep -q "^${dev}[[:space:]]" /proc/mounts && continue
+        echo "$dev"
+        return 0
+    done
+    return 1
+}
+
+case "$1" in
+    start)
+        mkdir -p "$MOUNTPOINT" "$LOGDIR"
+        if is_mounted; then
+            exit 0
+        fi
+        dev=$(find_sd) || {
+            echo "sd-mount: no micro SD card found (/dev/mmcblk0p1 or /dev/mmcblk0)"
+            exit 0
+        }
+        if ! mount -o noatime,nodiratime "$dev" "$MOUNTPOINT"; then
+            echo "sd-mount: failed to mount $dev on $MOUNTPOINT" >&2
+            exit 0
+        fi
+        mkdir -p "$LOGDIR"
+        echo "sd-mount: mounted $dev on $MOUNTPOINT"
+        ;;
+    stop)
+        if is_mounted; then
+            sync
+            umount "$MOUNTPOINT" || true
+        fi
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        if is_mounted; then
+            echo "sd-mount: mounted"
+        else
+            echo "sd-mount: not mounted"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

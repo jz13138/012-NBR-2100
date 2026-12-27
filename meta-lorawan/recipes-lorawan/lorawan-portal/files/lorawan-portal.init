@@ -52,8 +52,11 @@ ensure_ssl() {
 case "$1" in
     start)
         ensure_ssl || echo "WARNING: TLS certificate generation failed" >&2
-        echo "Starting LoRaWAN portal (HTTPS) on port 8081"
-        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- -c "$CONFIG"
+        echo "Starting LoRaWAN portal (HTTPS) on port 443 (HTTP 80 redirects)"
+        # Log to a file instead of /dev/null (start-stop-daemon -b would
+        # silently discard tracebacks, e.g. missing python modules).
+        "$DAEMON" -c "$CONFIG" >>/var/log/lorawan-portal.log 2>&1 &
+        echo $! > "$PIDFILE"
         ;;
     stop)
         echo "Stopping LoRaWAN portal"

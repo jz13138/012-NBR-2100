@@ -1,0 +1,47 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          sx1302-packet-forwarder
+# Required-Start:    $remote_fs $network sd-mount chirpstack-gateway-bridge
+# Required-Stop:     $remote_fs $network sd-mount
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: SX1302 LoRaWAN packet forwarder (Waveshare HAT)
+### END INIT INFO
+
+DAEMON=/usr/bin/lora_pkt_fwd
+RESET=/usr/bin/reset_lgw.sh
+CONFIG=/etc/sx1302_hal/global_conf.json
+WORKDIR=/etc/sx1302_hal
+PIDFILE=/var/run/lora_pkt_fwd.pid
+LOGDIR=/mnt/sdcard/logs
+LOGFILE=$LOGDIR/lora_pkt_fwd.log
+
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+    start)
+        mkdir -p "$LOGDIR"
+        echo "Starting SX1302 packet forwarder (logging to $LOGFILE)"
+        (cd "$WORKDIR" && start-stop-daemon -S -b -m -p "$PIDFILE" \
+            -x "$DAEMON" -- -c "$CONFIG" >> "$LOGFILE" 2>&1)
+        ;;
+    stop)
+        echo "Stopping SX1302 packet forwarder"
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" || true
+        rm -f "$PIDFILE"
+        "$RESET" stop || true
+        ;;
+    restart|force-reload)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "lora_pkt_fwd running" || echo "lora_pkt_fwd stopped"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

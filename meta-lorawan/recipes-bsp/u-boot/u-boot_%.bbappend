@@ -1,5 +1,16 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
-# Boot from the on-board eMMC only: drop the SD (mmc 0) and
-# USB/SDMMC (mmc 2) boot targets from the meson64 U-Boot config.
-SRC_URI += "file://meson64-mmc-only.patch"
+# Target image: boot only from the on-board eMMC (mmc 1); SD, USB and
+# network boot targets are removed from the U-Boot boot target list.
+SRC_URI:append:odroid-n2plus = " \
+    file://meson64-mmc-only.patch \
+    file://0001-board-odroid-n2-load-DTB-from-boot-partition-root.patch \
+    file://autoboot-short-prompt.patch \
+    "
+
+# SD-card installer image: boot only from the micro SD card (mmc 0).
+SRC_URI:append:odroid-n2plus-installer = " \
+    file://meson64-sd-only.patch \
+    file://0001-board-odroid-n2-load-DTB-from-boot-partition-root.patch \
+    file://autoboot-short-prompt.patch \
+    "

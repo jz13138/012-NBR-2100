@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Makefiles: honour BitBake CFLAGS and LDFLAGS
+
+Upstream-Status: Inappropriate [embedded specific]
+
+The upstream Makefiles assign CFLAGS with := and omit LDFLAGS when linking,
+which drops the Yocto toolchain tuning and hardening flags. Append to the
+environment CFLAGS instead and pass $(LDFLAGS) when linking lora_pkt_fwd.
+
+---
+ libtools/Makefile        | 2 +-
+ libloragw/Makefile       | 2 +-
+ packet_forwarder/Makefile | 4 ++--
+ 3 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/libtools/Makefile b/libtools/Makefile
+--- a/libtools/Makefile
++++ b/libtools/Makefile
+@@ -7,7 +7,7 @@
+ CC := $(CROSS_COMPILE)gcc
+ AR := $(CROSS_COMPILE)ar
+ 
+-CFLAGS := -O2 -Wall -Wextra -std=c99 -Iinc -I.
++CFLAGS += -O2 -Wall -Wextra -std=c99 -Iinc -I.
+ 
+ OBJDIR = obj
+ INCLUDES = $(wildcard inc/*.h)
+diff --git a/libloragw/Makefile b/libloragw/Makefile
+--- a/libloragw/Makefile
++++ b/libloragw/Makefile
+@@ -11,7 +11,7 @@
+ CC := $(CROSS_COMPILE)gcc
+ AR := $(CROSS_COMPILE)ar
+ 
+-CFLAGS := -O2 -Wall -Wextra -std=c99 -Iinc -I. -I../libtools/inc
++CFLAGS += -O2 -Wall -Wextra -std=c99 -Iinc -I. -I../libtools/inc
+ 
+ OBJDIR = obj
+ INCLUDES = $(wildcard inc/*.h) $(wildcard ../libtools/inc/*.h)
+diff --git a/packet_forwarder/Makefile b/packet_forwarder/Makefile
+--- a/packet_forwarder/Makefile
++++ b/packet_forwarder/Makefile
+@@ -27,7 +27,7 @@
+ CC := $(CROSS_COMPILE)gcc
+ AR := $(CROSS_COMPILE)ar
+ 
+-CFLAGS := -O2 -Wall -Wextra -std=c99 -Iinc -I. -I../libtools/inc
++CFLAGS += -O2 -Wall -Wextra -std=c99 -Iinc -I. -I../libtools/inc
+ VFLAG := -D VERSION_STRING="\"$(RELEASE_VERSION)\""
+ 
+ ### Constants for Lora concentrator HAL library
+@@ -89,6 +89,6 @@
+ 	$(CC) -c $(CFLAGS) $(VFLAG) -I$(LGW_PATH)/inc $< -o $@
+ 
+ $(APP_NAME): $(OBJDIR)/$(APP_NAME).o $(LGW_PATH)/libloragw.a $(OBJDIR)/jitqueue.o
+-	$(CC) -L$(LGW_PATH) -L$(LIB_PATH) $< $(OBJDIR)/jitqueue.o -o $@ $(LIBS)
++	$(CC) $(LDFLAGS) -L$(LGW_PATH) -L$(LIB_PATH) $< $(OBJDIR)/jitqueue.o -o $@ $(LIBS)
+ 
+ ### EOF

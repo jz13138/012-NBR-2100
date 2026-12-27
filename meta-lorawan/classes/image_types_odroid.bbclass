@@ -22,4 +22,4 @@ IMAGE_CMD:wic:append () {
 # The FIP blob lives in DEPLOY_DIR_IMAGE; also make sure the wic
 # native tools (mtools for the vfat boot partition, dosfstools for
 # ext4) are available, and that the FIP recipe has run.
-do_image_wic[depends] += "amlogic-boot-fip:do_deploy mtools-native:do_populate_sysroot dosfstools-native:do_populate_sysroot"
+do_image_wic[depends] += "virtual/kernel:do_deploy amlogic-boot-fip:do_deploy mtools-native:do_populate_sysroot dosfstools-native:do_populate_sysroot"

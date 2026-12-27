@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NBR-2100 <nbr2100@local>
+Date: Sun, 27 Dec 2026 00:00:00 +0000
+Subject: [PATCH] common: shorten and stabilise autoboot prompt
+
+Upstream-Status: Inappropriate [configuration]
+
+The autoboot countdown wrapped onto a second line on the HDMI video
+console, leaving a broken prompt.  Use a short prompt at both prompt
+sites (single-key autoboot and the boot menu) and drop the trailing
+space in the menu prompt, which pushed the cursor past the last
+column.  The single-key path no longer relies on ANSI erase-line and
+just returns to column 0 with CR.
+
+---
+ common/autoboot.c | 2 +-
+ common/menu.c     | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/common/autoboot.c b/common/autoboot.c
+--- a/common/autoboot.c
++++ b/common/autoboot.c
+@@ -370,7 +370,7 @@ static int abortboot_key_sequence(int bootdelay)
+ 
+ static void print_boot_delay(int bootdelay)
+ {
+-	printf(ANSI_CLEAR_LINE "\rHit any key to stop autoboot: %d", bootdelay);
++	printf("\rHit any key: %d", bootdelay);
+ }
+ 
+ static int abortboot_single_key(int bootdelay)
+diff --git a/common/menu.c b/common/menu.c
+--- a/common/menu.c
++++ b/common/menu.c
+@@ -471,7 +471,7 @@ enum bootmenu_key bootmenu_autoboot_loop(struct bootmenu_data *menu,
+ 
+ 		if (ansi)
+ 			printf(ANSI_CURSOR_POSITION, menu->count + 5, 3);
+-		printf("Hit any key to stop autoboot: %d ", menu->delay);
++		printf("Hit any key: %d", menu->delay);
+ 		for (i = 0; i < 100; ++i) {
+ 			if (!tstc()) {
+ 				schedule();
+-- 
+2.43.0
+

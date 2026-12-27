@@ -1,0 +1,179 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          lorawan-kiosk
+# Required-Start:    $local_fs $remote_fs lorawan-portal weston seatd
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: HDMI kiosk browser showing the LoRaWAN portal
+### END INIT INFO
+
+# Fullscreen WebKitGTK browser on Weston (HDMI), controlled with USB
+# keyboard/mouse.  A supervisor loop polls the DRM HDMI connector and
+# keeps Weston and the browser alive.  The Meson DRM/Weston combination
+# leaves the output disabled (DPMS off) after a monitor reconnect, so
+# Weston is restarted on every disconnect -> connect transition and
+# whenever it is not running.  The browser is only started once Weston
+# is alive and the output is enabled, and is stopped while no display
+# is available.
+
+DAEMON=/usr/bin/lorawan-kiosk-browser
+PIDFILE=/var/run/lorawan-kiosk.pid
+LOGFILE=/tmp/lorawan-kiosk.log
+WESTON_USER=weston
+PORTAL_URL="${PORTAL_URL:-https://127.0.0.1/}"
+RESTART_COOLDOWN=5
+
+[ -x "$DAEMON" ] || exit 0
+id "$WESTON_USER" >/dev/null 2>&1 || exit 0
+
+find_socket() {
+    # Weston does not always use wayland-0; discover the actual socket.
+    for s in "/run/user/$(id -u "$WESTON_USER")"/wayland-*; do
+        case "$s" in
+            *.lock) continue ;;
+        esac
+        [ -S "$s" ] && { basename "$s"; return 0; }
+    done
+    return 1
+}
+
+connector_connected() {
+    found=0
+    for s in /sys/class/drm/card*-HDMI-A-*/status; do
+        [ -f "$s" ] || continue
+        found=1
+        [ "$(cat "$s")" = "connected" ] && return 0
+    done
+    # No HDMI connector node at all: assume a display is present.
+    [ "$found" = "0" ] && return 0
+    return 1
+}
+
+output_enabled() {
+    found=0
+    for s in /sys/class/drm/card*-HDMI-A-*/enabled; do
+        [ -f "$s" ] || continue
+        found=1
+        [ "$(cat "$s")" = "enabled" ] && return 0
+    done
+    [ "$found" = "0" ] && return 0
+    return 1
+}
+
+remove_stale_sockets() {
+    # Only call this when Weston is not running.
+    rm -f "/run/user/$(id -u "$WESTON_USER")"/wayland-* 2>/dev/null || true
+}
+
+ensure_weston() {
+    pidof weston >/dev/null 2>&1 && return 0
+    remove_stale_sockets
+    /etc/init.d/weston start >/dev/null 2>&1 || true
+    for i in $(seq 1 30); do
+        pidof weston >/dev/null 2>&1 && find_socket >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
+
+restart_weston() {
+    echo "$(date '+%H:%M:%S') restarting Weston for a clean HDMI modeset"
+    /etc/init.d/weston restart >/dev/null 2>&1 || true
+    sleep 3
+    ensure_weston
+}
+
+stop_browser() {
+    pidof lorawan-kiosk-browser >/dev/null 2>&1 || return 0
+    echo "$(date '+%H:%M:%S') stopping browser (no display)"
+    kill $(pidof lorawan-kiosk-browser) 2>/dev/null || true
+    sleep 1
+}
+
+start_browser() {
+    pidof weston >/dev/null 2>&1 || return 1
+    SOCK=$(find_socket) || return 1
+    [ -n "$SOCK" ] || return 1
+    RUNTIME_DIR="/run/user/$(id -u "$WESTON_USER")"
+    echo "$(date '+%H:%M:%S') starting browser on $SOCK"
+    su "$WESTON_USER" -c "export XDG_RUNTIME_DIR=$RUNTIME_DIR WAYLAND_DISPLAY=$SOCK GDK_BACKEND=wayland HOME=/home/$WESTON_USER PORTAL_URL=$PORTAL_URL GSK_RENDERER=cairo WEBKIT_DISABLE_COMPOSITING_MODE=1; exec $DAEMON" &
+}
+
+supervise() {
+    exec >>"$LOGFILE" 2>&1
+    echo "$(date '+%H:%M:%S') lorawan-kiosk supervisor started ($PORTAL_URL)"
+    last_restart=0
+    last_connected=0
+    while true; do
+        if connector_connected; then
+            if ! pidof weston >/dev/null 2>&1; then
+                # Weston died (crash/OOM).  Start it again, with a cooldown.
+                now=$(date +%s)
+                if [ $((now - last_restart)) -ge $RESTART_COOLDOWN ]; then
+                    last_restart=$now
+                    last_connected=0
+                    stop_browser
+                    remove_stale_sockets
+                    ensure_weston
+                fi
+            elif output_enabled; then
+                # Display present and active: keep the browser alive.
+                last_connected=1
+                pidof lorawan-kiosk-browser >/dev/null 2>&1 || start_browser
+            else
+                # Connected but output disabled (hotplug reconnect or
+                # failed modeset): restart Weston, with a cooldown.
+                now=$(date +%s)
+                if [ $((now - last_restart)) -ge $RESTART_COOLDOWN ]; then
+                    last_restart=$now
+                    last_connected=0
+                    stop_browser
+                    restart_weston
+                fi
+            fi
+        else
+            if [ "$last_connected" -eq 1 ]; then
+                echo "$(date '+%H:%M:%S') HDMI disconnected"
+            fi
+            last_connected=0
+            stop_browser
+        fi
+        sleep 2
+    done
+}
+
+case "$1" in
+    start)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "lorawan-kiosk already running"
+            exit 0
+        fi
+        rm -f "$PIDFILE"
+        echo "Starting LoRaWAN HDMI kiosk supervisor ($PORTAL_URL)"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x /bin/sh -- "$0" supervise
+        ;;
+    stop)
+        echo "Stopping LoRaWAN HDMI kiosk"
+        start-stop-daemon -K -p "$PIDFILE" || true
+        stop_browser
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    status)
+        [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && \
+            echo "lorawan-kiosk running" || echo "lorawan-kiosk stopped"
+        ;;
+    supervise)
+        supervise
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

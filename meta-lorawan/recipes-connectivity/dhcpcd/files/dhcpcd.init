@@ -1,0 +1,47 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          dhcpcd
+# Required-Start:    $local_fs $network
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: DHCP client for IPv4 and IPv6
+### END INIT INFO
+
+# dhcpcd daemonizes itself and writes /var/run/dhcpcd.pid; it configures
+# both IPv4 and IPv6 (SLAAC/DHCPv6) on the wired interface.
+
+DAEMON=/sbin/dhcpcd
+IFACE="${DHCPCD_IFACE:-eth0}"
+PIDFILE=/var/run/dhcpcd.pid
+
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+    start)
+        echo "Starting dhcpcd on $IFACE"
+        "$DAEMON" "$IFACE"
+        ;;
+    stop)
+        echo "Stopping dhcpcd"
+        "$DAEMON" -k "$IFACE" 2>/dev/null || true
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "dhcpcd running"
+        else
+            echo "dhcpcd stopped"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0

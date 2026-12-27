@@ -1,0 +1,52 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          avahi-daemon
+# Required-Start:    $local_fs $remote_fs $network dbus
+# Required-Stop:     $local_fs $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Avahi mDNS/DNS-SD daemon (012-NBR-2100.local)
+### END INIT INFO
+
+DAEMON=/usr/sbin/avahi-daemon
+PIDDIR=/run/avahi-daemon
+PIDFILE=$PIDDIR/pid
+CONF=/etc/avahi/avahi-daemon.conf
+
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+    start)
+        echo "Starting Avahi mDNS/DNS-SD daemon (012-NBR-2100.local)"
+        # Wait for the system bus (dbus-1 starts earlier, S02).
+        for i in $(seq 1 10); do
+            [ -S /run/dbus/system_bus_socket ] && break
+            sleep 1
+        done
+        mkdir -p "$PIDDIR"
+        chown avahi:avahi "$PIDDIR" 2>/dev/null || true
+        "$DAEMON" --daemonize --no-chroot
+        ;;
+    stop)
+        echo "Stopping Avahi mDNS/DNS-SD daemon"
+        "$DAEMON" --kill 2>/dev/null || true
+        rm -rf "$PIDDIR"
+        ;;
+    restart|force-reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "avahi-daemon running"
+        else
+            echo "avahi-daemon stopped"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
+exit 0
